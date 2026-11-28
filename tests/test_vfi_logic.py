@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from argparse import Namespace
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from comfycli.vfi import (
+    _segment_encode_cmd,
+    decode_from,
+    mark_eof_remaining,
+    normalize_vfi_encoder,
+    plan_output_steps,
+    plan_segments,
+    probe,
+    process_segment,
+    resolve_out_fps_fraction,
+)
+
+
+def test_resolve_out_fps_fraction_and_non_integer_steps():
+    assert resolve_out_fps_fraction(Fraction(24, 1), 0.0) == Fraction(48, 1)
+    assert resolve_out_fps_fraction(Fraction(24, 1), 60.0) == Fraction(60, 1)
+    assert resolve_out_fps_fraction(Fraction(24000, 1001), 59.94) == Fraction(60000, 1001)
+    with pytest.raises(ValueError, match="必须高于源帧率"):
+        resolve_out_fps_fraction(Fraction(60, 1), 60.0)
+
+    # Verify exact disjoint partitioning across segments and chunks for 24 -> 60fps (2.5x)
+    ratio = Fraction(24, 60)
+    full = plan_output_steps(0, 11, ratio, is_first=True)
+    # 12 frames [0..11] -> j in [0..floor(11 * 5/2)=27] => 28 frames
+    assert len(full) == 28
+    assert full[0] == (0, 0.0)
+    assert full[1] == (0, pytest.approx(0.4))
+    assert full[2] == (0, pytest.approx(0.8))
+    assert full[3] == (1, pytest.approx(0.2))
+    assert full[4] == (1, pytest.approx(0.6))
+    assert full[5] == (2, 0.0)
+
+    # Split into 2 overlapping segments [0..5] and [5..11] -> must match full timeline exactly
+    seg0 = plan_output_steps(0, 5, ratio, is_first=True)
+    seg1 = plan_output_steps(5, 11, ratio, is_first=False)
+    reconstructed = [(i, a) for i, a in seg0] + [(5 + i, a) for i, a in seg1]
+    assert len(reconstructed) == len(full)
+    for (i1, a1), (i2, a2) in zip(reconstructed, full, strict=True):
+        assert i1 == i2 and a1 == pytest.approx(a2)
+
+
+def test_plan_segments_aligns_to_keyframes_with_overlap():
+    segs = plan_segments(total_frames=300, fps=30.0, segment=3.0, kfs=[0, 90, 180, 270])
+    assert segs[0]["a"] == 0 and segs[0]["b"] == 90
+    assert segs[1]["a"] == 90 and segs[1]["b"] == 180
+    assert segs[2]["a"] == 180 and segs[2]["b"] == 270
+    assert segs[-1]["b"] == 299
+    assert segs[-1].get("tail") is True
+
+
+def test_plan_segments_without_keyframes_and_tiny_segment_no_infinite_loop():
+    segs = plan_segments(total_frames=250, fps=30.0, segment=3.0, kfs=[])
+    assert segs[0]["a"] == 0
+    assert segs[-1]["b"] == 249
+    for prev, nxt in zip(segs, segs[1:], strict=False):
+        assert prev["b"] == nxt["a"]
+
+    tiny_segs = plan_segments(total_frames=10, fps=30.0, segment=0.01, kfs=[])
+    assert tiny_segs[0]["a"] == 0
+    assert tiny_segs[-1]["b"] == 9
+
+
+def test_normalize_vfi_encoder_cross_platform():
+    assert normalize_vfi_encoder("hevc_nvenc", platform="darwin") == "hevc_videotoolbox"
+    assert normalize_vfi_encoder("hevc_videotoolbox", platform="win32", nvenc_available=True) == "hevc_nvenc"
+    assert normalize_vfi_encoder("hevc_videotoolbox", platform="win32", nvenc_available=False) == "libx265"
+    assert normalize_vfi_encoder("h264_videotoolbox", platform="win32", nvenc_available=False) == "libx264"
+
+
+def test_segment_encode_cmd_bt709_pc_range_and_nvenc(tmp_path: Path):
+    info = {
+        "W": 1920,
+        "H": 1080,
+        "out_fps_frac": Fraction(60000, 1001),
+        "color": {"space": "bt709", "primaries": "bt709", "trc": "bt709", "range": "tv"},
+    }
+    args = Namespace(encoder="hevc_videotoolbox", quality=75, crf=16, preset="veryfast")
+    cmd = _segment_encode_cmd("/usr/bin/ffmpeg", info, tmp_path / "out.mp4", args)
+    assert "60000/1001" in cmd
+    assert "hevc_videotoolbox" in cmd
+    assert "hvc1" in cmd
+    assert any("out_color_matrix=bt709:out_range=tv" in part for part in cmd)
+
+    info_pc = {**info, "color": {"space": "bt709", "primaries": "bt709", "trc": "bt709", "range": "pc"}}
+    cmd_pc = _segment_encode_cmd("/usr/bin/ffmpeg", info_pc, tmp_path / "out_pc.mp4", args)
+    assert any("out_range=pc" in part for part in cmd_pc)
+    assert "-color_range" in cmd_pc and cmd_pc[cmd_pc.index("-color_range") + 1] == "pc"
+
+    args_nv = Namespace(encoder="hevc_nvenc", quality=75, crf=18, preset="veryfast")
+    cmd_nv = _segment_encode_cmd("ffmpeg.exe", info, tmp_path / "out_nv.mp4", args_nv)
+    assert "hevc_nvenc" in cmd_nv
+    assert "-rc" in cmd_nv and "vbr" in cmd_nv
+    assert "-cq" in cmd_nv and "18" in cmd_nv
+    assert "-preset" in cmd_nv and "p2" in cmd_nv
+
+
+def test_mark_eof_remaining_marks_following_pending_segments():
+    segs = [
+        {"i": 0, "status": "done"},
+        {"i": 1, "status": "done"},
+        {"i": 2, "status": "pending"},
+        {"i": 3, "status": "pending"},
+    ]
+    mark_eof_remaining(segs, after_index=1)
+    assert segs[0]["status"] == "done"
+    assert segs[1]["status"] == "done"
+    assert segs[2]["status"] == "skipped_eof"
+    assert segs[3]["status"] == "skipped_eof"
+
+
+def test_vfi_help_does_not_import_torch():
+    """Importing comfycli.vfi and printing --help must not require torch or av."""
+    code = (
+        "import sys; "
+        "import comfycli.vfi as v; "
+        "assert 'torch' not in sys.modules; "
+        "assert 'av' not in sys.modules; "
+        "p = v.build_parser(); "
+        "assert p.prog"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe not installed")
+def test_vfi_process_segment_and_nonzero_start_time_e2e(tmp_path: Path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("av")
+    from comfycli.models.ifnet import IFNet
+
+    src = tmp_path / "offset.ts"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=10:duration=1.2",
+            "-output_ts_offset",
+            "5.0",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+
+    info = probe(src, "ffprobe")
+    assert info["start_time"] >= 4.9
+
+    # Decoding segment 1 (starting at frame 6) must still yield 6 frames despite 5s PTS offset
+    frames = list(decode_from(src, 6, info["fps"], 6, start_time=info["start_time"]))
+    assert len(frames) == 6
+
+    model = IFNet(head_ch=4, channels=(16, 16, 16, 16, 16)).eval()
+    args = Namespace(
+        chunk=8,
+        batch=4,
+        scene_threshold=0.0,
+        encoder="libx264",
+        crf=23,
+        preset="ultrafast",
+        quality=75,
+        limit=12,
+    )
+    seg0 = {"i": 0, "a": 0, "b": 5, "n": 6}
+    seg1 = {"i": 1, "a": 5, "b": 11, "n": 7, "tail": True}
+
+    out0 = tmp_path / "out0.mp4"
+    out1 = tmp_path / "out1.mp4"
+    w0, in0, _ = process_segment(model, src, out0, seg0, info, args, "ffmpeg", "cpu", torch.float32)
+    w1, in1, _ = process_segment(model, src, out1, seg1, info, args, "ffmpeg", "cpu", torch.float32)
+    # 6 input frames -> 2*6 - 1 = 11 output frames; segment 1 skips overlap frame -> 2*(7-1) = 12 frames
+    assert (w0, in0) == (11, 6)
+    assert (w1, in1) == (12, 7)
+    assert out0.exists() and out1.exists()
+
+    # Non-integer 2.5x (10fps -> 25fps) across 2 overlapping segments: floor(11 * 2.5) + 1 = 28 total frames
+    info_25 = probe(src, "ffprobe", target_fps=25.0)
+    assert info_25["out_fps_frac"] == Fraction(25, 1)
+    out25_0 = tmp_path / "out25_0.mp4"
+    out25_1 = tmp_path / "out25_1.mp4"
+    w25_0, in25_0, _ = process_segment(model, src, out25_0, seg0, info_25, args, "ffmpeg", "cpu", torch.float32)
+    w25_1, in25_1, _ = process_segment(model, src, out25_1, seg1, info_25, args, "ffmpeg", "cpu", torch.float32)
+    assert (in25_0, in25_1) == (6, 7)
+    assert (w25_0, w25_1) == (13, 15)
+    assert w25_0 + w25_1 == 28
+    assert out25_0.exists() and out25_1.exists()

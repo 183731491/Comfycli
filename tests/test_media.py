@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from comfycli.media import (
+    atomic_output,
+    count_frames,
+    fmt_eta,
+    format_concat_entry,
+    format_rate,
+    normalize_fps_fraction,
+    parse_rate_str,
+    probe_video_full,
+    write_concat_list,
+)
+
+
+def test_parse_rate_str_handles_zero_and_invalid_inputs():
+    assert parse_rate_str("30000/1001") == pytest.approx(29.97002997)
+    assert parse_rate_str("60") == 60.0
+    assert parse_rate_str("0/0") == 0.0
+    assert parse_rate_str("0/1", fallback=30.0) == 30.0
+    assert parse_rate_str("N/A", fallback=24.0) == 24.0
+    assert parse_rate_str(None, fallback=25.0) == 25.0
+
+
+def test_normalize_fps_fraction_standard_rates():
+    class FakeAVRational:
+        def __init__(self, numerator: int, denominator: int):
+            self.numerator = numerator
+            self.denominator = denominator
+
+    assert normalize_fps_fraction(Fraction(2997, 100)) == Fraction(30000, 1001)
+    assert normalize_fps_fraction(Fraction(23976, 1000)) == Fraction(24000, 1001)
+    assert normalize_fps_fraction(Fraction(60, 1)) == Fraction(60, 1)
+    assert normalize_fps_fraction(None) == Fraction(30, 1)
+    assert normalize_fps_fraction(Fraction(0, 1)) == Fraction(30, 1)
+    # PyAV AVRational (no limit_denominator) and slightly-off container avg_frame_rate
+    assert normalize_fps_fraction(FakeAVRational(80203776, 3342053)) == Fraction(24, 1)
+    non_std = normalize_fps_fraction(FakeAVRational(123456, 10001))
+    assert isinstance(non_std, Fraction) and non_std.denominator <= 1001
+
+
+def test_format_rate():
+    assert format_rate(Fraction(60, 1)) == "60"
+    assert format_rate(Fraction(60000, 1001)) == "60000/1001"
+
+
+def test_fmt_eta():
+    assert fmt_eta(-1) == "--"
+    assert fmt_eta(float("inf")) == "--"
+    assert fmt_eta(42.4) == "42s"
+    assert fmt_eta(125) == "2m05s"
+    assert fmt_eta(3665) == "1h01m"
+
+
+def test_format_concat_entry_escapes_single_quotes(tmp_path: Path):
+    weird = tmp_path / "Don't Stop '26.mp4"
+    weird.write_bytes(b"")
+    line = format_concat_entry(weird)
+    assert line.startswith("file '")
+    assert line.endswith("'\n")
+    assert r"Don'\''t Stop '\''26.mp4" in line
+
+
+def test_write_concat_list(tmp_path: Path):
+    f1 = tmp_path / "a'b.mp4"
+    f2 = tmp_path / "c.mp4"
+    f1.write_bytes(b"1")
+    f2.write_bytes(b"2")
+    lst = tmp_path / "sub" / "concat.txt"
+    write_concat_list([f1, f2], lst)
+    lines = lst.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert r"a'\''b.mp4" in lines[0]
+
+
+def test_atomic_output_commits_on_success(tmp_path: Path):
+    dst = tmp_path / "nested" / "out.mp4"
+    with atomic_output(dst) as tmp:
+        assert tmp != dst
+        assert tmp.suffix == ".mp4"
+        tmp.write_bytes(b"video-data")
+        assert not dst.exists()
+    assert dst.read_bytes() == b"video-data"
+    assert not tmp.exists()
+
+
+def test_atomic_output_cleans_up_on_error(tmp_path: Path):
+    dst = tmp_path / "out.mp4"
+    tmp_seen: Path | None = None
+    with pytest.raises(RuntimeError, match="boom"), atomic_output(dst) as tmp:
+        tmp_seen = tmp
+        tmp.write_bytes(b"partial")
+        raise RuntimeError("boom")
+    assert not dst.exists()
+    assert tmp_seen is not None and not tmp_seen.exists()
+
+
+def test_probe_video_full_fallbacks_and_errors(monkeypatch, tmp_path: Path):
+    payload = {
+        "streams": [
+            {
+                "codec_type": "video",
+                "width": 1280,
+                "height": 720,
+                "avg_frame_rate": "0/0",
+                "r_frame_rate": "0/0",
+                "duration": "2.0",
+            },
+            {"codec_type": "audio"},
+        ],
+        "format": {"duration": "N/A"},
+    }
+
+    def fake_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    info = probe_video_full("ffprobe", tmp_path / "clip.ts")
+    assert info == {"W": 1280, "H": 720, "fps": 30.0, "frames": 60, "duration": 2.0, "has_audio": True}
+
+    def fake_audio_only(*_args, **_kwargs):
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [{"codec_type": "audio"}], "format": {}}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_audio_only)
+    with pytest.raises(RuntimeError, match="未找到视频流"):
+        probe_video_full("ffprobe", tmp_path / "audio.m4a")
+
+
+def test_count_frames_handles_na(monkeypatch, tmp_path: Path):
+    def fake_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess([], 0, stdout="N/A\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert count_frames("ffprobe", tmp_path / "clip.mp4") == 0
