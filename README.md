@@ -32,7 +32,9 @@
 uv sync --extra vfi
 ```
 
-> **Windows NVIDIA CUDA 说明**：若默认源拉取的是 CPU 版 PyTorch，可在同步后按需通过 `uv pip install torch --index-url https://download.pytorch.org/whl/cu126` 替换为对应 CUDA 版本。
+> **Windows NVIDIA CUDA 说明**：PyPI 及其镜像上的 `torch` / `torchvision` 都只有 CPU-only 构建，因此 `pyproject.toml` 已用 `[[tool.uv.index]]`（cu130 索引）+ `[tool.uv.sources]` 的 `sys_platform == 'win32'` 标记，让 `uv sync --extra vfi` **自动装 GPU 版**（torch 2.14.1+cu130 / torchvision 0.29.1+cu130），无需再手动替换。
+>
+> 该索引默认指向国内镜像 `https://mirrors.nju.edu.cn/pytorch/whl/cu130`（官方 `download.pytorch.org` 在境内经常龟速/断流）；想改用官方源或别的 CUDA 版本，改 `pyproject.toml` 里这个 index 的 `url` 后执行 `uv lock && uv sync --extra vfi`。macOS / Linux 不受影响，仍从默认索引安装。
 
 ## 快速上手
 
@@ -57,6 +59,8 @@ uv run comfycli run --input in_720p_24fps.mp4 --out out_2k_60fps.mp4 --task both
 uv run comfycli run --input-dir "/path/to/series" --task vfi --target-fps 60 --dry-run
 uv run comfycli run --input-dir "/path/to/series" --task vfi --target-fps 60 --cooldown 10 --log-file work/batch.log
 ```
+
+> **4K 显存提示**：`--vfi-batch` 默认 8，4K（如 3840×1640）单进程约占 22.8 GB 显存；与 `--workers 2` 并跑时分片编码器（NVENC）可能因显存不足静默失败（`OSError: [Errno 22] Invalid argument`）。4K 建议 `--vfi-batch 4`：实测 16.9 GB/进程，速度无损（约 107 ms/输入帧）。
 
 Windows PowerShell 示例：
 

@@ -32,7 +32,23 @@ vfi = [
     "safetensors>=0.5",
     "spandrel>=0.4",
     "torch>=2.5",
+    # spandrel 的传递依赖；显式声明才能在 [tool.uv.sources] 里把 Windows 指向 CUDA 索引
+    # （否则 lock 里会留下 CPU 版 torchvision，与 cu130 的 torch ABI 不匹配）。
+    "torchvision>=0.20; sys_platform == 'win32'",
 ]
+
+# Windows 上 PyPI/Mirror 的 torch 是 CPU-only 构建，需从 PyTorch CUDA 索引取 GPU 版；
+# macOS / Linux 不受影响（仍走默认 PyPI 索引）。
+# 索引指向国内镜像（官方 download.pytorch.org 在境内经常龟速/断流）。
+# 想用官方源或换别的 CUDA 版本：改下面的 url 后 `uv lock && uv sync --extra vfi`。
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://mirrors.nju.edu.cn/pytorch/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
 
 [dependency-groups]
 dev = [
