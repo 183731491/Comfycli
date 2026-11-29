@@ -30,10 +30,12 @@ from comfycli.config import (
 )
 from comfycli.manifest import Manifest, is_segment_ready, parse_shard, select_shard_segments
 from comfycli.media import (
+    PipeStderrCollector,
     atomic_output,
     concat_videos,
     count_frames,
     fmt_eta,
+    format_ffmpeg_pipe_error,
     format_rate,
     mux_audio,
     probe_video_full,
@@ -364,12 +366,17 @@ def process_spandrel_segment(
     proc = subprocess.Popen(
         _segment_encode_cmd(ffmpeg, out_w, out_h, info["fps_frac"], info.get("color"), dst, args),
         stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
+    assert proc.stderr is not None
+    stderr_collector = PipeStderrCollector(proc.stderr)
 
     dec_q: queue.Queue = queue.Queue(maxsize=2)
     enc_q: queue.Queue = queue.Queue(maxsize=3)
     stop_ev = threading.Event()
     errors: list[BaseException] = []
+    pipe_errors: list[BaseException] = []
     stats = {"decoded": 0, "written": 0}
     start_time = info.get("start_time", 0.0)
 
@@ -421,6 +428,9 @@ def process_spandrel_segment(
                     buf = frame_arr if frame_arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(frame_arr)
                     proc.stdin.write(buf)
                     stats["written"] += 1
+        except OSError as exc:
+            pipe_errors.append(exc)
+            stop_ev.set()
         except BaseException as exc:
             errors.append(exc)
             stop_ev.set()
@@ -462,21 +472,34 @@ def process_spandrel_segment(
         errors.append(exc)
         stop_ev.set()
     finally:
-        if errors:
+        if errors or pipe_errors:
             stop_ev.set()
             if proc.stdin:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
-            with contextlib.suppress(Exception):
-                proc.terminate()
             t_dec.join(timeout=5.0)
             t_enc.join(timeout=5.0)
-            try:
-                rc = proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
+            if pipe_errors and not errors:
+                try:
+                    rc = proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.terminate()
+                    try:
+                        rc = proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        with contextlib.suppress(Exception):
+                            proc.kill()
+                        rc = proc.wait()
+            else:
                 with contextlib.suppress(Exception):
-                    proc.kill()
-                rc = proc.wait()
+                    proc.terminate()
+                try:
+                    rc = proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                    rc = proc.wait()
         else:
             put_safe(enc_q, None)
             t_dec.join(timeout=10.0)
@@ -485,18 +508,25 @@ def process_spandrel_segment(
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
             rc = proc.wait()
+        stderr_tail = stderr_collector.text()
         if device.startswith("mps"):
             torch.mps.empty_cache()
+        elif device.startswith("cuda"):
+            torch.cuda.empty_cache()
 
     if errors:
         raise errors[0]
+    if pipe_errors:
+        raise RuntimeError(
+            format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail, exc=pipe_errors[0])
+        ) from pipe_errors[0]
+    if rc != 0:
+        raise RuntimeError(format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail))
     if stats["written"] == 0:
         if dst.exists():
             with contextlib.suppress(OSError):
                 dst.unlink()
         return 0, stats["decoded"]
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg 编码段失败（exit={rc}）：{dst}")
     return stats["written"], stats["decoded"]
 
 
@@ -672,8 +702,9 @@ def _encode_frames_to_mp4(
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = _segment_encode_cmd(ffmpeg, out_w, out_h, fps_frac, color, dst, args)
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    assert proc.stdin is not None
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert proc.stdin is not None and proc.stderr is not None
+    stderr_collector = PipeStderrCollector(proc.stderr)
     written = 0
     try:
         for i in range(frames_bhwc.shape[0]):
@@ -683,6 +714,24 @@ def _encode_frames_to_mp4(
             written += 1
         proc.stdin.close()
         rc = proc.wait()
+    except OSError as exc:
+        with contextlib.suppress(Exception):
+            proc.stdin.close()
+        rc = proc.poll()
+        if rc is None:
+            try:
+                rc = proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                try:
+                    rc = proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                    rc = proc.wait()
+        stderr_tail = stderr_collector.text()
+        raise RuntimeError(format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail, exc=exc)) from exc
     except BaseException:
         with contextlib.suppress(Exception):
             proc.stdin.close()
@@ -691,8 +740,9 @@ def _encode_frames_to_mp4(
         with contextlib.suppress(Exception):
             proc.wait(timeout=5.0)
         raise
+    stderr_tail = stderr_collector.text()
     if rc != 0:
-        raise RuntimeError(f"ffmpeg 编码段失败（exit={rc}）：{dst}")
+        raise RuntimeError(format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail))
     return written
 
 

@@ -25,9 +25,11 @@ from comfycli.config import (
 )
 from comfycli.manifest import Manifest, is_segment_ready, parse_shard, select_shard_segments
 from comfycli.media import (
+    PipeStderrCollector,
     atomic_output,
     concat_videos,
     fmt_eta,
+    format_ffmpeg_pipe_error,
     format_rate,
     mux_audio,
     normalize_fps_fraction,
@@ -133,6 +135,18 @@ def resolve_dtype(requested: str, device: str):
     if requested == "fp32":
         return torch.float32
     return torch.float16 if device.startswith(("mps", "cuda")) else torch.float32
+
+
+def resolve_vfi_batch(requested: int, width: int, height: int) -> int:
+    """Resolve effective RIFE frame-pair batch size (0=auto adapts down for 4K+ to preserve VRAM/NVENC headroom)."""
+    if requested > 0:
+        return requested
+    pixels = max(0, width) * max(0, height)
+    if pixels >= 12_000_000:
+        return 2
+    if pixels >= 5_000_000:
+        return 4
+    return 8
 
 
 def resolve_out_fps_fraction(src_fps_frac: Fraction, target_fps: float = 0.0) -> Fraction:
@@ -456,14 +470,19 @@ def process_segment(
     ratio = info["fps_frac"] / info["out_fps_frac"]
     is_first = seg["a"] == 0
     non_blocking = device.startswith("cuda")
+    batch_sz = resolve_vfi_batch(args.batch, width, height)
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         _segment_encode_cmd(ffmpeg, info, dst, args),
         stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
+    assert proc.stderr is not None
+    stderr_collector = PipeStderrCollector(proc.stderr)
     pad = getattr(model, "pad_align", 1)
-    chunk = max(args.chunk, args.batch + 1)
+    chunk = max(args.chunk, batch_sz + 1)
     want = seg["n"] + (int(round(fps * 2)) if (seg.get("tail") and not getattr(args, "limit", 0)) else 0)
     start_time = info.get("start_time", 0.0)
 
@@ -471,6 +490,7 @@ def process_segment(
     enc_q: queue.Queue = queue.Queue(maxsize=3)
     stop_ev = threading.Event()
     errors: list[BaseException] = []
+    pipe_errors: list[BaseException] = []
     stats = {"decoded": 0, "written": 0, "scene_cuts": 0}
     ts_cache: dict[tuple[int, int], torch.Tensor] = {}
 
@@ -524,6 +544,9 @@ def process_segment(
                     buf = frame_arr if frame_arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(frame_arr)
                     proc.stdin.write(buf)
                     stats["written"] += 1
+        except OSError as exc:
+            pipe_errors.append(exc)
+            stop_ev.set()
         except BaseException as exc:
             errors.append(exc)
             stop_ev.set()
@@ -567,14 +590,14 @@ def process_segment(
             img = pad_to_patch_size(img_active, (pad, pad), padding_mode="reflect") if pad > 1 else img_active
             ph, pw = img.shape[2], img.shape[3]
             if (ph, pw) not in ts_cache:
-                ts_cache[(ph, pw)] = torch.full((args.batch, 1, ph, pw), 0.5, device=img.device, dtype=img.dtype)
+                ts_cache[(ph, pw)] = torch.full((batch_sz, 1, ph, pw), 0.5, device=img.device, dtype=img.dtype)
             ts_half = ts_cache[(ph, pw)]
 
             with torch.inference_mode():
                 needed_frames = sorted({idx for _, idx, _ in normal_jobs} | {idx + 1 for _, idx, _ in normal_jobs})
                 if len(needed_frames) == len(blk):
                     feats = torch.cat(
-                        [model.encode(img[i : i + args.batch]) for i in range(0, len(blk), args.batch)],
+                        [model.encode(img[i : i + batch_sz]) for i in range(0, len(blk), batch_sz)],
                         dim=0,
                     )
                     feat_map = None
@@ -583,15 +606,15 @@ def process_segment(
                     sub_img = img.index_select(0, sub_idx)
                     feats = torch.cat(
                         [
-                            model.encode(sub_img[i : i + args.batch])
-                            for i in range(0, len(needed_frames), args.batch)
+                            model.encode(sub_img[i : i + batch_sz])
+                            for i in range(0, len(needed_frames), batch_sz)
                         ],
                         dim=0,
                     )
                     feat_map = {orig_i: pos for pos, orig_i in enumerate(needed_frames)}
 
-                for start_p in range(0, len(normal_jobs), args.batch):
-                    batch_jobs = normal_jobs[start_p : start_p + args.batch]
+                for start_p in range(0, len(normal_jobs), batch_sz):
+                    batch_jobs = normal_jobs[start_p : start_p + batch_sz]
                     b = len(batch_jobs)
                     pair_ids = [idx for _, idx, _ in batch_jobs]
                     alphas = [alpha for _, _, alpha in batch_jobs]
@@ -644,21 +667,35 @@ def process_segment(
         errors.append(exc)
         stop_ev.set()
     finally:
-        if errors:
+        if errors or pipe_errors:
             stop_ev.set()
             if proc.stdin:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
-            with contextlib.suppress(Exception):
-                proc.terminate()
             t_dec.join(timeout=5.0)
             t_enc.join(timeout=5.0)
-            try:
-                rc = proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
+            if pipe_errors and not errors:
+                # Encoder likely exited on its own (e.g. NVENC OOM); let it flush stderr before terminating.
+                try:
+                    rc = proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.terminate()
+                    try:
+                        rc = proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        with contextlib.suppress(Exception):
+                            proc.kill()
+                        rc = proc.wait()
+            else:
                 with contextlib.suppress(Exception):
-                    proc.kill()
-                rc = proc.wait()
+                    proc.terminate()
+                try:
+                    rc = proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                    rc = proc.wait()
         else:
             put_safe(enc_q, None)
             t_dec.join(timeout=10.0)
@@ -667,18 +704,25 @@ def process_segment(
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
             rc = proc.wait()
+        stderr_tail = stderr_collector.text()
         if device.startswith("mps"):
             torch.mps.empty_cache()
+        elif device.startswith("cuda"):
+            torch.cuda.empty_cache()
 
     if errors:
         raise errors[0]
+    if pipe_errors:
+        raise RuntimeError(
+            format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail, exc=pipe_errors[0])
+        ) from pipe_errors[0]
+    if rc != 0:
+        raise RuntimeError(format_ffmpeg_pipe_error(dst, args.encoder, rc, stderr_tail))
     if stats["written"] == 0:
         if dst.exists():
             with contextlib.suppress(OSError):
                 dst.unlink()
         return 0, stats["decoded"], stats["scene_cuts"]
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg 编码段失败（exit={rc}）：{dst}")
     return stats["written"], stats["decoded"], stats["scene_cuts"]
 
 
@@ -703,7 +747,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         default="auto",
         help="推理精度（MPS/CUDA 默认 fp16，CPU 默认 fp32）",
     )
-    ap.add_argument("--batch", type=int, default=8, help="一次前向的帧对数")
+    ap.add_argument("--batch", type=int, default=0, help="一次前向的帧对数（0=自动：4K 用 4，其余用 8）")
     ap.add_argument("--chunk", type=int, default=32, help="一次搬上 GPU 的帧数")
     ap.add_argument(
         "--scene-threshold",
@@ -840,10 +884,11 @@ def run_vfi(args: argparse.Namespace) -> None:
 
     total = args.limit or info["frames"]
     cspace = (info.get("color") or {}).get("space") or "auto"
+    eff_batch = resolve_vfi_batch(args.batch, info["W"], info["H"])
     print(
         f"源 {info['W']}x{info['H']} {format_rate(info['fps_frac'])}→{format_rate(info['out_fps_frac'])}fps "
         f"{total} 帧（{total / info['fps']:.1f}s），音频={info['has_audio']}，色彩={cspace}，"
-        f"设备={device}({dtype})，切镜阈值={args.scene_threshold}",
+        f"设备={device}({dtype})，batch={eff_batch}，切镜阈值={args.scene_threshold}",
         flush=True,
     )
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from fractions import Fraction
@@ -8,10 +9,12 @@ from pathlib import Path
 import pytest
 
 from comfycli.media import (
+    PipeStderrCollector,
     atomic_output,
     count_frames,
     fmt_eta,
     format_concat_entry,
+    format_ffmpeg_pipe_error,
     format_rate,
     normalize_fps_fraction,
     parse_rate_str,
@@ -139,3 +142,29 @@ def test_count_frames_handles_na(monkeypatch, tmp_path: Path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert count_frames("ffprobe", tmp_path / "clip.mp4") == 0
+
+
+def test_pipe_stderr_collector_and_format_ffmpeg_pipe_error(tmp_path: Path):
+    stream = io.BytesIO(b"A" * 100 + b"NVENC out of memory")
+    collector = PipeStderrCollector(stream, max_bytes=32)
+    text = collector.text()
+    assert text.endswith("NVENC out of memory")
+    assert len(text) <= 32
+
+    msg_nv = format_ffmpeg_pipe_error(
+        tmp_path / "seg.mp4",
+        "hevc_nvenc",
+        1,
+        "[hevc_nvenc] OpenEncodeSessionEx failed: out of memory",
+        exc=OSError(22, "Invalid argument"),
+    )
+    assert "hevc_nvenc" in msg_nv
+    assert "exit=1" in msg_nv
+    assert "Invalid argument" in msg_nv
+    assert "out of memory" in msg_nv
+    assert "NVENC 编码器异常退出" in msg_nv
+
+    msg_x264 = format_ffmpeg_pipe_error(tmp_path / "seg.mp4", "libx264", 1, "bad option")
+    assert "libx264" in msg_x264
+    assert "bad option" in msg_x264
+    assert "NVENC 编码器异常退出" not in msg_x264

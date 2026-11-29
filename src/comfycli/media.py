@@ -7,6 +7,7 @@ import json
 import math
 import os
 import subprocess
+import threading
 from collections.abc import Iterator, Sequence
 from fractions import Fraction
 from pathlib import Path
@@ -115,6 +116,56 @@ def run_ffmpeg(cmd: Sequence[str], *, error_msg: str = "ffmpeg 失败") -> None:
         if tail:
             print(tail, flush=True)
         raise RuntimeError(f"{error_msg} (exit={proc.returncode})")
+
+
+class PipeStderrCollector:
+    """Drain a subprocess's binary stderr pipe on a daemon thread to avoid deadlocks."""
+
+    def __init__(self, stream, *, max_bytes: int = 16384) -> None:
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._buf = bytearray()
+        self._thread = threading.Thread(target=self._run, name="ffmpeg-stderr", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                chunk = self._stream.read(4096)
+                if not chunk:
+                    break
+                self._buf.extend(chunk)
+                if len(self._buf) > self._max_bytes:
+                    del self._buf[: len(self._buf) - self._max_bytes]
+        except Exception:
+            pass
+
+    def text(self, timeout: float = 2.0) -> str:
+        self._thread.join(timeout=timeout)
+        return bytes(self._buf).decode("utf-8", errors="replace").strip()
+
+
+def format_ffmpeg_pipe_error(
+    dst: Path,
+    encoder: str,
+    rc: int | None,
+    stderr_tail: str,
+    *,
+    exc: BaseException | None = None,
+) -> str:
+    """Build an actionable diagnostic message when a piped FFmpeg segment encoder fails."""
+    lines = [f"ffmpeg 编码段失败（encoder={encoder}, exit={rc}）：{dst}"]
+    if exc is not None:
+        lines.append(f"管道写入中断：{type(exc).__name__}: {exc}")
+    tail = stderr_tail[-3000:].strip()
+    if tail:
+        lines.append(tail)
+    if encoder.endswith("_nvenc"):
+        lines.append(
+            "提示：NVENC 编码器异常退出（常见原因为显存不足或并发 NVENC 会话超限），"
+            "可尝试降低 --vfi-batch/--batch、减少 --workers，或改用 libx264/libx265。"
+        )
+    return "\n".join(lines)
 
 
 def format_concat_entry(path: Path) -> str:

@@ -19,6 +19,7 @@ from comfycli.vfi import (
     probe,
     process_segment,
     resolve_out_fps_fraction,
+    resolve_vfi_batch,
 )
 
 
@@ -117,6 +118,67 @@ def test_mark_eof_remaining_marks_following_pending_segments():
     assert segs[1]["status"] == "done"
     assert segs[2]["status"] == "skipped_eof"
     assert segs[3]["status"] == "skipped_eof"
+
+
+def test_resolve_vfi_batch_auto_and_explicit():
+    assert resolve_vfi_batch(0, 1920, 1080) == 8
+    assert resolve_vfi_batch(0, 2560, 1440) == 8
+    assert resolve_vfi_batch(0, 3840, 1640) == 4
+    assert resolve_vfi_batch(0, 3840, 2160) == 4
+    assert resolve_vfi_batch(0, 5120, 2880) == 2
+    assert resolve_vfi_batch(6, 3840, 2160) == 6
+    assert resolve_vfi_batch(2, 1920, 1080) == 2
+
+
+def test_vfi_process_segment_surfaces_ffmpeg_stderr_on_pipe_failure(monkeypatch, tmp_path: Path):
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    import comfycli.vfi as vfi_mod
+    from comfycli.models.ifnet import IFNet
+
+    frames = [np.zeros((64, 64, 3), dtype=np.uint8) for _ in range(4)]
+    monkeypatch.setattr(vfi_mod, "decode_from", lambda *_a, **_kw: iter(frames))
+
+    # Replace ffmpeg invocation with a Python child that prints an NVENC OOM stderr and exits immediately.
+    monkeypatch.setattr(
+        vfi_mod,
+        "_segment_encode_cmd",
+        lambda *_a, **_kw: [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write('[hevc_nvenc] OpenEncodeSessionEx failed: out of memory\\n'); sys.stderr.flush(); sys.exit(1)",
+        ],
+    )
+
+    model = IFNet(head_ch=4, channels=(16, 16, 16, 16, 16)).eval()
+    info = {
+        "W": 64,
+        "H": 64,
+        "fps": 10.0,
+        "fps_frac": Fraction(10, 1),
+        "out_fps_frac": Fraction(20, 1),
+        "start_time": 0.0,
+        "color": {},
+    }
+    args = Namespace(
+        chunk=4,
+        batch=0,
+        scene_threshold=0.0,
+        encoder="hevc_nvenc",
+        crf=16,
+        preset="veryfast",
+        quality=75,
+        limit=4,
+    )
+    seg = {"i": 0, "a": 0, "b": 3, "n": 4}
+    with pytest.raises(RuntimeError) as exc_info:
+        process_segment(model, tmp_path / "in.mp4", tmp_path / "out.mp4", seg, info, args, "ffmpeg", "cpu", torch.float32)
+
+    msg = str(exc_info.value)
+    assert "hevc_nvenc" in msg
+    assert "exit=1" in msg
+    assert "out of memory" in msg
+    assert "NVENC 编码器异常退出" in msg
 
 
 def test_vfi_help_does_not_import_torch():

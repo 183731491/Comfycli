@@ -60,7 +60,7 @@ uv run comfycli run --input-dir "/path/to/series" --task vfi --target-fps 60 --d
 uv run comfycli run --input-dir "/path/to/series" --task vfi --target-fps 60 --cooldown 10 --log-file work/batch.log
 ```
 
-> **4K 显存提示**：`--vfi-batch` 默认 8，4K（如 3840×1640）单进程约占 22.8 GB 显存；与 `--workers 2` 并跑时分片编码器（NVENC）可能因显存不足静默失败（`OSError: [Errno 22] Invalid argument`）。4K 建议 `--vfi-batch 4`：实测 16.9 GB/进程，速度无损（约 107 ms/输入帧）。
+> **4K 显存说明**：`--vfi-batch` / `--batch` 默认 `0`（自动）：低于 4K 用 8，4K（如 3840×1640 / 3840×2160）自动降为 4（实测约 16.9 GB/进程，速度无损约 107 ms/输入帧，避免与 `--workers 2` 并跑时把 24 GB 显存打满导致 NVENC 编码失败）；也可手动传入正整数覆盖。
 
 Windows PowerShell 示例：
 

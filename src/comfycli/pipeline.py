@@ -665,7 +665,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="补帧目标帧率（支持非整数倍，如 60 可将 24fps/30fps 统一补到 60fps；默认 0 表示 2×）",
     )
     ap.add_argument("--vfi-segment", type=float, default=60.0, help="补帧分段秒数（断点续跑粒度）")
-    ap.add_argument("--vfi-batch", type=int, default=8)
+    ap.add_argument("--vfi-batch", type=int, default=0, help="RIFE 单批帧对数（0=自动：4K 用 4，其余用 8）")
     ap.add_argument("--vfi-chunk", type=int, default=32)
     ap.add_argument("--scene-threshold", type=float, default=0.25, help="切镜检测阈值 0~1（默认 0.25；0 关闭）")
     ap.add_argument("--vfi-model", default=None)
