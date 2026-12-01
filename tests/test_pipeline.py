@@ -54,7 +54,9 @@ def test_derive_batch_out_path_handles_spaces_underscores_chinese_and_single_dim
 
     # Non-integer --target-fps 60 on 24fps source
     args_t60 = Namespace(task="vfi", width=0, height=0, scale=2.0, target_fps=60.0)
-    p7 = derive_batch_out_path(Path("存在感_零 第1集 1280x720 24fps.mp4"), tmp_path, {"W": 1280, "H": 720, "fps": 24.0}, args_t60)
+    p7 = derive_batch_out_path(
+        Path("存在感_零 第1集 1280x720 24fps.mp4"), tmp_path, {"W": 1280, "H": 720, "fps": 24.0}, args_t60
+    )
     assert p7.name == "存在感_零 第1集 1280x720 60fps.mp4"
 
 
@@ -106,7 +108,9 @@ def test_resolve_stage_order():
 
 def test_cli_subcommands_parse():
     parser = build_cli_parser()
-    ns = parser.parse_args(["run", "--input", "a.mp4", "--out", "b.mp4", "--task", "both", "--target-fps", "60"])
+    ns = parser.parse_args(
+        ["run", "--input", "a.mp4", "--out", "b.mp4", "--task", "both", "--target-fps", "60"]
+    )
     assert ns.command == "run"
     assert ns.task == "both"
     assert ns.order == "sr-first"
@@ -115,7 +119,9 @@ def test_cli_subcommands_parse():
     assert ns.sr_color_fix == "lab"
     assert ns.encoder == "auto"
 
-    ns2 = parser.parse_args(["vfi", "--input", "a.mp4", "--out", "b.mp4", "--encoder", "hevc_nvenc", "--target-fps", "59.94"])
+    ns2 = parser.parse_args(
+        ["vfi", "--input", "a.mp4", "--out", "b.mp4", "--encoder", "hevc_nvenc", "--target-fps", "59.94"]
+    )
     assert ns2.command == "vfi"
     assert ns2.encoder == "hevc_nvenc"
     assert ns2.target_fps == 59.94

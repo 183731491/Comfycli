@@ -172,7 +172,9 @@ def test_vfi_process_segment_surfaces_ffmpeg_stderr_on_pipe_failure(monkeypatch,
     )
     seg = {"i": 0, "a": 0, "b": 3, "n": 4}
     with pytest.raises(RuntimeError) as exc_info:
-        process_segment(model, tmp_path / "in.mp4", tmp_path / "out.mp4", seg, info, args, "ffmpeg", "cpu", torch.float32)
+        process_segment(
+            model, tmp_path / "in.mp4", tmp_path / "out.mp4", seg, info, args, "ffmpeg", "cpu", torch.float32
+        )
 
     msg = str(exc_info.value)
     assert "hevc_nvenc" in msg
@@ -195,7 +197,9 @@ def test_vfi_help_does_not_import_torch():
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe not installed")
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe not installed"
+)
 def test_vfi_process_segment_and_nonzero_start_time_e2e(tmp_path: Path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("av")
@@ -259,8 +263,12 @@ def test_vfi_process_segment_and_nonzero_start_time_e2e(tmp_path: Path):
     assert info_25["out_fps_frac"] == Fraction(25, 1)
     out25_0 = tmp_path / "out25_0.mp4"
     out25_1 = tmp_path / "out25_1.mp4"
-    w25_0, in25_0, _ = process_segment(model, src, out25_0, seg0, info_25, args, "ffmpeg", "cpu", torch.float32)
-    w25_1, in25_1, _ = process_segment(model, src, out25_1, seg1, info_25, args, "ffmpeg", "cpu", torch.float32)
+    w25_0, in25_0, _ = process_segment(
+        model, src, out25_0, seg0, info_25, args, "ffmpeg", "cpu", torch.float32
+    )
+    w25_1, in25_1, _ = process_segment(
+        model, src, out25_1, seg1, info_25, args, "ffmpeg", "cpu", torch.float32
+    )
     assert (in25_0, in25_1) == (6, 7)
     assert (w25_0, w25_1) == (13, 15)
     assert w25_0 + w25_1 == 28

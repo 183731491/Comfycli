@@ -79,7 +79,9 @@ def test_compute_output_dims_preserves_aspect_ratio():
 def test_segment_encode_cmd_macos_windows_and_software(tmp_path: Path):
     color = {"space": "bt709", "primaries": "bt709", "trc": "bt709", "range": "tv"}
     args_vt = Namespace(encoder="hevc_videotoolbox", quality=65, preset="auto", crf=20)
-    cmd_vt = _segment_encode_cmd("/usr/bin/ffmpeg", 2560, 1440, Fraction(24, 1), color, tmp_path / "out.mp4", args_vt)
+    cmd_vt = _segment_encode_cmd(
+        "/usr/bin/ffmpeg", 2560, 1440, Fraction(24, 1), color, tmp_path / "out.mp4", args_vt
+    )
     assert "2560x1440" in cmd_vt
     assert "hevc_videotoolbox" in cmd_vt
     assert "-q:v" in cmd_vt and "65" in cmd_vt
@@ -87,7 +89,9 @@ def test_segment_encode_cmd_macos_windows_and_software(tmp_path: Path):
     assert "-colorspace" in cmd_vt and "bt709" in cmd_vt
 
     args_nv = Namespace(encoder="hevc_nvenc", quality=65, preset="auto", crf=20)
-    cmd_nv = _segment_encode_cmd("ffmpeg.exe", 2560, 1440, Fraction(24000, 1001), color, tmp_path / "out.mp4", args_nv)
+    cmd_nv = _segment_encode_cmd(
+        "ffmpeg.exe", 2560, 1440, Fraction(24000, 1001), color, tmp_path / "out.mp4", args_nv
+    )
     assert "24000/1001" in cmd_nv
     assert "-rc" in cmd_nv and "vbr" in cmd_nv
     assert "-cq" in cmd_nv and "20" in cmd_nv
@@ -95,7 +99,9 @@ def test_segment_encode_cmd_macos_windows_and_software(tmp_path: Path):
     assert "-tag:v" in cmd_nv and "hvc1" in cmd_nv
 
     args_x265 = Namespace(encoder="libx265", quality=65, preset="auto", crf=18)
-    cmd_x265 = _segment_encode_cmd("/usr/bin/ffmpeg", 2560, 1440, Fraction(24, 1), color, tmp_path / "out.mp4", args_x265)
+    cmd_x265 = _segment_encode_cmd(
+        "/usr/bin/ffmpeg", 2560, 1440, Fraction(24, 1), color, tmp_path / "out.mp4", args_x265
+    )
     assert "-crf" in cmd_x265 and "18" in cmd_x265
     assert "-preset" in cmd_x265 and "medium" in cmd_x265
 

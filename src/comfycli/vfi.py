@@ -590,11 +590,15 @@ def process_segment(
             img = pad_to_patch_size(img_active, (pad, pad), padding_mode="reflect") if pad > 1 else img_active
             ph, pw = img.shape[2], img.shape[3]
             if (ph, pw) not in ts_cache:
-                ts_cache[(ph, pw)] = torch.full((batch_sz, 1, ph, pw), 0.5, device=img.device, dtype=img.dtype)
+                ts_cache[(ph, pw)] = torch.full(
+                    (batch_sz, 1, ph, pw), 0.5, device=img.device, dtype=img.dtype
+                )
             ts_half = ts_cache[(ph, pw)]
 
             with torch.inference_mode():
-                needed_frames = sorted({idx for _, idx, _ in normal_jobs} | {idx + 1 for _, idx, _ in normal_jobs})
+                needed_frames = sorted(
+                    {idx for _, idx, _ in normal_jobs} | {idx + 1 for _, idx, _ in normal_jobs}
+                )
                 if len(needed_frames) == len(blk):
                     feats = torch.cat(
                         [model.encode(img[i : i + batch_sz]) for i in range(0, len(blk), batch_sz)],
@@ -624,7 +628,9 @@ def process_segment(
                         f0 = feats.index_select(0, idx0)
                         f1 = feats.index_select(0, idx1)
                     else:
-                        f0 = feats.index_select(0, torch.tensor([feat_map[i] for i in pair_ids], device=img.device))
+                        f0 = feats.index_select(
+                            0, torch.tensor([feat_map[i] for i in pair_ids], device=img.device)
+                        )
                         f1 = feats.index_select(
                             0, torch.tensor([feat_map[i + 1] for i in pair_ids], device=img.device)
                         )
@@ -747,7 +753,12 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         default="auto",
         help="推理精度（MPS/CUDA 默认 fp16，CPU 默认 fp32）",
     )
-    ap.add_argument("--batch", type=int, default=0, help="一次前向的帧对数（0=自动：4K 用 4，其余用 8）")
+    ap.add_argument(
+        "--batch",
+        type=int,
+        default=0,
+        help="一次前向的帧对数（0=自动：4K 用 4，5K 及以上用 2，其余用 8）",
+    )
     ap.add_argument("--chunk", type=int, default=32, help="一次搬上 GPU 的帧数")
     ap.add_argument(
         "--scene-threshold",
@@ -762,7 +773,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="段编码器（默认 libx264，也可用 *_videotoolbox / *_nvenc 硬件编码）",
     )
     ap.add_argument("--crf", type=int, default=16, help="libx264/libx265/nvenc 的质量参数（越小画质越高）")
-    ap.add_argument("--preset", default="veryfast", help="编码器预设（如 veryfast/fast/medium 或 nvenc p1~p7）")
+    ap.add_argument(
+        "--preset", default="veryfast", help="编码器预设（如 veryfast/fast/medium 或 nvenc p1~p7）"
+    )
     ap.add_argument(
         "--quality",
         "-q",
@@ -958,7 +971,9 @@ def run_vfi(args: argparse.Namespace) -> None:
         already_done = len(selected) - len(todo)
         for idx_in_todo, s in enumerate(todo, 1):
             t0 = time.time()
-            n_out, n_in, n_cuts = process_segment(model, src, Path(s["out"]), s, info, args, ffmpeg, device, dtype)
+            n_out, n_in, n_cuts = process_segment(
+                model, src, Path(s["out"]), s, info, args, ffmpeg, device, dtype
+            )
             dt = time.time() - t0
             s["status"] = "done" if n_out > 0 else "skipped_eof"
             s["frames_out"] = n_out

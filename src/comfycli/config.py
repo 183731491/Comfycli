@@ -199,7 +199,9 @@ def default_upscale_model(comfy_dir: Path | None = None) -> Path:
             continue
         for pattern in ("2x*realplksr*", "2x*span*", "2x*", "*.safetensors", "*.pth"):
             matches = sorted(
-                p for p in up_dir.glob(pattern) if p.is_file() and p.suffix.lower() in (".safetensors", ".pth", ".pt")
+                p
+                for p in up_dir.glob(pattern)
+                if p.is_file() and p.suffix.lower() in (".safetensors", ".pth", ".pt")
             )
             if matches:
                 return matches[0]

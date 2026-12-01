@@ -264,7 +264,10 @@ def run_stage(
                     last_report = time.time()
                     parts = []
                     for i, log in enumerate(logs):
-                        with contextlib.suppress(OSError), log.open("r", encoding="utf-8", errors="ignore") as rf:
+                        with (
+                            contextlib.suppress(OSError),
+                            log.open("r", encoding="utf-8", errors="ignore") as rf,
+                        ):
                             rf.seek(offsets[i])
                             chunk_txt = rf.read()
                             offsets[i] = rf.tell()
@@ -429,7 +432,9 @@ def _build_upscale_cmd(
         str(args.crf),
     ]
     if args.sr_engine == "spandrel":
-        sr_device = "cuda:0" if (bind_cuda and up_workers > 1 and args.sr_device == "auto") else args.sr_device
+        sr_device = (
+            "cuda:0" if (bind_cuda and up_workers > 1 and args.sr_device == "auto") else args.sr_device
+        )
         cmd += [
             "--device",
             sr_device,
@@ -544,7 +549,13 @@ def run_one_video(
         stage_dst = final if idx == len(stages) - 1 else intermediate
         is_first_stage = idx == 0
 
-        if is_first_stage and len(stages) == 2 and args.reuse_intermediate and stage_dst.exists() and stage_dst.stat().st_size > 0:
+        if (
+            is_first_stage
+            and len(stages) == 2
+            and args.reuse_intermediate
+            and stage_dst.exists()
+            and stage_dst.stat().st_size > 0
+        ):
             logger.info("跳过第一阶段 %s（已存在 %s）", stage, stage_dst)
             continue
 
@@ -555,7 +566,15 @@ def run_one_video(
         if stage == "vfi":
             assert rife_py is not None
             vfi_cmd = _build_vfi_cmd(rife_py, stage_src, vfi_workers, bind_cuda, args)
-            ok = run_stage("补帧 RIFE", vfi_cmd, stage_dst, vfi_workers, workdir / "vfi", args.dry_run, bind_cuda=bind_cuda)
+            ok = run_stage(
+                "补帧 RIFE",
+                vfi_cmd,
+                stage_dst,
+                vfi_workers,
+                workdir / "vfi",
+                args.dry_run,
+                bind_cuda=bind_cuda,
+            )
             if not ok:
                 logger.error("补帧失败，见上面的日志")
                 return False
@@ -568,7 +587,14 @@ def run_one_video(
                 if args.ffprobe:
                     merge_extra += ["--ffprobe", args.ffprobe]
                 if not merge_parts(
-                    "comfycli.vfi", stage_src, stage_dst, workdir / "vfi", vfi_workers, merge_extra, args.dry_run, rife_py
+                    "comfycli.vfi",
+                    stage_src,
+                    stage_dst,
+                    workdir / "vfi",
+                    vfi_workers,
+                    merge_extra,
+                    args.dry_run,
+                    rife_py,
                 ):
                     logger.error("补帧分片合并失败")
                     return False
@@ -637,7 +663,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         default=None,
         help="批量模式跳过帧率 >= 该值的视频（vfi/both 默认 50 或 target_fps-0.5，upscale 默认 0）",
     )
-    ap.add_argument("--cooldown", type=float, default=0.0, help="批量模式下每集结束后散热休息分钟数（默认 0）")
+    ap.add_argument(
+        "--cooldown", type=float, default=0.0, help="批量模式下每集结束后散热休息分钟数（默认 0）"
+    )
     ap.add_argument("--overwrite", action="store_true", help="批量模式下若输出文件已存在则覆盖（默认跳过）")
     ap.add_argument("--task", choices=["vfi", "upscale", "both"], default="both")
     ap.add_argument(
@@ -646,7 +674,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         default="sr-first",
         help="both 模式执行顺序：sr-first（默认，先低帧率超分再补帧，省算力且光流更稳）/ vfi-first",
     )
-    ap.add_argument("--workers", "--gpus", dest="workers", type=int, default=0, help="并行分片数（macOS 默认 1）")
+    ap.add_argument(
+        "--workers", "--gpus", dest="workers", type=int, default=0, help="并行分片数（macOS 默认 1）"
+    )
     ap.add_argument("--upscale-workers", type=int, default=0, help="仅覆盖超分阶段的并行分片数")
     ap.add_argument("--workdir", default=None)
     ap.add_argument("--log-file", default=None, help="额外将调度日志写入指定文件")
@@ -665,9 +695,16 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="补帧目标帧率（支持非整数倍，如 60 可将 24fps/30fps 统一补到 60fps；默认 0 表示 2×）",
     )
     ap.add_argument("--vfi-segment", type=float, default=60.0, help="补帧分段秒数（断点续跑粒度）")
-    ap.add_argument("--vfi-batch", type=int, default=0, help="RIFE 单批帧对数（0=自动：4K 用 4，其余用 8）")
+    ap.add_argument(
+        "--vfi-batch",
+        type=int,
+        default=0,
+        help="RIFE 单批帧对数（0=自动：4K 用 4，5K 及以上用 2，其余用 8）",
+    )
     ap.add_argument("--vfi-chunk", type=int, default=32)
-    ap.add_argument("--scene-threshold", type=float, default=0.25, help="切镜检测阈值 0~1（默认 0.25；0 关闭）")
+    ap.add_argument(
+        "--scene-threshold", type=float, default=0.25, help="切镜检测阈值 0~1（默认 0.25；0 关闭）"
+    )
     ap.add_argument("--vfi-model", default=None)
     ap.add_argument("--vfi-device", default="auto", help="auto / mps / cuda:0 / cpu")
     ap.add_argument("--vfi-dtype", choices=["auto", "fp16", "fp32"], default="auto")
@@ -695,15 +732,21 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("--spandrel-tile", type=int, default=0, help="Spandrel 瓦片尺寸（0=整帧直跑）")
     ap.add_argument("--spandrel-overlap", type=int, default=32, help="Spandrel 瓦片重叠（默认 32）")
     ap.add_argument("--sr-vae", default=None, help="SeedVR2 EMA VAE 路径（默认自动发现）")
-    ap.add_argument("--comfy-dir", default=None, help="ComfyUI 安装根目录（也可通过 COMFYCLI_COMFY_DIR 指定）")
+    ap.add_argument(
+        "--comfy-dir", default=None, help="ComfyUI 安装根目录（也可通过 COMFYCLI_COMFY_DIR 指定）"
+    )
     ap.add_argument("--comfy-py", default=None, help="ComfyUI Python 路径（也可通过 COMFYCLI_COMFY_PY 指定）")
     ap.add_argument("--sr-segment-frames", type=int, default=41, help="SeedVR2 每段帧数（4n+1，默认 41）")
     ap.add_argument("--sr-overlap", type=int, default=4, help="SeedVR2 段前预热重叠帧数（默认 4）")
     ap.add_argument("--sr-chunk-frames", type=int, default=0, help="SeedVR2 显存时间分块帧数（0=自动）")
     ap.add_argument("--sr-temporal-overlap", type=int, default=1, help="SeedVR2 Latent 时间块重叠（默认 1）")
-    ap.add_argument("--sr-tile-size", type=int, default=1024, help="SeedVR2 VAE 空间分块大小（默认 1024；小显存可设 512）")
+    ap.add_argument(
+        "--sr-tile-size", type=int, default=1024, help="SeedVR2 VAE 空间分块大小（默认 1024；小显存可设 512）"
+    )
     ap.add_argument("--sr-tile-overlap", type=int, default=64, help="SeedVR2 VAE 空间分块重叠（默认 64）")
-    ap.add_argument("--sr-color-fix", choices=list(COLOR_FIX_CHOICES), default="lab", help="SeedVR2 色彩校正算法")
+    ap.add_argument(
+        "--sr-color-fix", choices=list(COLOR_FIX_CHOICES), default="lab", help="SeedVR2 色彩校正算法"
+    )
     ap.add_argument("--sr-seed", type=int, default=42)
     ap.add_argument("--sr-denoise", type=float, default=1.0)
     ap.add_argument("--encoder", default="auto")
@@ -808,7 +851,11 @@ def run_pipeline(args: argparse.Namespace) -> None:
             skip_fps = 0.0
 
     files = sorted(
-        (p for p in in_dir.iterdir() if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in VIDEO_EXTS),
+        (
+            p
+            for p in in_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in VIDEO_EXTS
+        ),
         key=natural_sort_key,
     )
     if not files:
@@ -827,7 +874,16 @@ def run_pipeline(args: argparse.Namespace) -> None:
     for f, reason in skipped:
         logger.info("  [跳过] %s  (%s)", f.name, reason)
     for i, (f, dst, meta) in enumerate(queue_jobs, 1):
-        logger.info("  [%d/%d] %s (%dx%d %gfps) → %s", i, len(queue_jobs), f.name, meta["W"], meta["H"], meta["fps"], dst.name)
+        logger.info(
+            "  [%d/%d] %s (%dx%d %gfps) → %s",
+            i,
+            len(queue_jobs),
+            f.name,
+            meta["W"],
+            meta["H"],
+            meta["fps"],
+            dst.name,
+        )
 
     if not queue_jobs:
         logger.info("没有需要处理的视频。")
@@ -838,7 +894,9 @@ def run_pipeline(args: argparse.Namespace) -> None:
     for i, (f, dst, meta) in enumerate(queue_jobs, 1):
         logger.info("\n================ 队列 [%d/%d] %s ================", i, len(queue_jobs), f.name)
         job_work = make_job_workdir(work_root, f)
-        ok = run_one_video(f, dst, job_work, rife_py, comfy_py, vfi_workers, up_workers, bind_cuda, args, meta=meta)
+        ok = run_one_video(
+            f, dst, job_work, rife_py, comfy_py, vfi_workers, up_workers, bind_cuda, args, meta=meta
+        )
         if not ok:
             failed.append(f.name)
         if args.cooldown > 0 and i < len(queue_jobs) and not args.dry_run:

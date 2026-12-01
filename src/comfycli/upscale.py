@@ -465,7 +465,9 @@ def process_spandrel_segment(
                         align_corners=False,
                         antialias=(not device.startswith("mps")),
                     )
-                out_np = y.clamp_(0.0, 1.0).mul_(255.0).round_().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+                out_np = (
+                    y.clamp_(0.0, 1.0).mul_(255.0).round_().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+                )
                 if not put_safe(enc_q, list(out_np)):
                     break
     except BaseException as exc:
@@ -553,7 +555,13 @@ def _can_import_seedvr2(comfy_dir: Path) -> bool:
 
 def _reexec_in_comfy_python(comfy_dir: Path, comfy_py: str) -> None:
     """Delegate current CLI invocation to ComfyUI's Python environment when needed."""
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8", COMFYCLI_SR_IN_COMFY_PY="1")
+    env = dict(
+        os.environ,
+        PYTHONUNBUFFERED="1",
+        PYTHONUTF8="1",
+        PYTHONIOENCODING="utf-8",
+        COMFYCLI_SR_IN_COMFY_PY="1",
+    )
     src_dir = project_root() / "src"
     if src_dir.is_dir():
         existing = env.get("PYTHONPATH", "")
@@ -602,12 +610,23 @@ def _install_mps_fast_conv3d() -> None:
             return orig_conv3d(input, weight, bias, stride, padding, dilation, groups)
         out = None
         for k in range(kt):
-            xk = input[:, :, k : k + t_out * st : st].permute(0, 2, 1, 3, 4).contiguous().reshape(b * t_out, c, h, w_in)
+            xk = (
+                input[:, :, k : k + t_out * st : st]
+                .permute(0, 2, 1, 3, 4)
+                .contiguous()
+                .reshape(b * t_out, c, h, w_in)
+            )
             wk = weight[:, :, k].contiguous()
-            yk = F.conv2d(xk, wk, bias=bias if k == 0 else None, stride=(sh, sw), padding=(ph, pw), dilation=(dh, dw))
+            yk = F.conv2d(
+                xk, wk, bias=bias if k == 0 else None, stride=(sh, sw), padding=(ph, pw), dilation=(dh, dw)
+            )
             out = yk if out is None else out.add_(yk)
         assert out is not None
-        return out.reshape(b, t_out, weight.shape[0], out.shape[2], out.shape[3]).permute(0, 2, 1, 3, 4).contiguous()
+        return (
+            out.reshape(b, t_out, weight.shape[0], out.shape[2], out.shape[3])
+            .permute(0, 2, 1, 3, 4)
+            .contiguous()
+        )
 
     _mps_fast_conv3d._comfycli_mps_fast = True  # type: ignore[attr-defined]
     F.conv3d = _mps_fast_conv3d  # type: ignore[assignment]
@@ -809,11 +828,15 @@ def process_seedvr2_segment(
         else:
             chunk_mode = {"chunking_mode": "auto"}
 
-        chunks, eff_overlap = runtime["SeedVR2TemporalChunk"].execute(
-            encoded_latent,
-            args.temporal_overlap,
-            chunk_mode,
-        ).result
+        chunks, eff_overlap = (
+            runtime["SeedVR2TemporalChunk"]
+            .execute(
+                encoded_latent,
+                args.temporal_overlap,
+                chunk_mode,
+            )
+            .result
+        )
         del encoded_latent
 
         t0 = time.time()
@@ -858,7 +881,10 @@ def process_seedvr2_segment(
         post = runtime["SeedVR2PostProcessing"].execute(decoded, resized, args.color_fix).result[0]
         del decoded, resized
         t_post = time.time() - t0
-        print(f"    ↳ #{seg['i']} VAE解码 {t_vae_dec:.1f}s | 色彩校正({args.color_fix}) {t_post:.1f}s", flush=True)
+        print(
+            f"    ↳ #{seg['i']} VAE解码 {t_vae_dec:.1f}s | 色彩校正({args.color_fix}) {t_post:.1f}s",
+            flush=True,
+        )
 
     valid = post[trim_head:n_decoded]
     out_h, out_w = int(valid.shape[1]), int(valid.shape[2])
@@ -901,7 +927,12 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("--dtype", choices=["auto", "fp16", "fp32"], default="auto", help="Spandrel 推理精度")
     ap.add_argument("--batch", type=int, default=2, help="Spandrel 单批推理帧数（默认 2）")
     ap.add_argument("--segment", type=float, default=30.0, help="Spandrel 断点分段秒数（默认 30s）")
-    ap.add_argument("--spandrel-tile", type=int, default=0, help="Spandrel 空间瓦片尺寸（0=整帧直跑；显存紧张可设 512/640）")
+    ap.add_argument(
+        "--spandrel-tile",
+        type=int,
+        default=0,
+        help="Spandrel 空间瓦片尺寸（0=整帧直跑；显存紧张可设 512/640）",
+    )
     ap.add_argument("--spandrel-overlap", type=int, default=32, help="Spandrel 空间瓦片重叠像素（默认 32）")
     ap.add_argument("--threads", type=int, default=4)
     # SeedVR2 参数
@@ -912,7 +943,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
     ap.add_argument("--seg-overlap", type=int, default=4, help="SeedVR2 段前时序预热重叠帧数（默认 4）")
     ap.add_argument("--chunk-frames", type=int, default=0, help="SeedVR2 显存分块帧数（0=自动）")
     ap.add_argument("--temporal-overlap", type=int, default=1, help="SeedVR2 Latent 时间块重叠（默认 1）")
-    ap.add_argument("--tile-size", type=int, default=1024, help="SeedVR2 VAE 空间分块尺寸（默认 1024；小显存可设 512）")
+    ap.add_argument(
+        "--tile-size", type=int, default=1024, help="SeedVR2 VAE 空间分块尺寸（默认 1024；小显存可设 512）"
+    )
     ap.add_argument("--tile-overlap", type=int, default=64, help="SeedVR2 VAE 空间分块重叠（默认 64）")
     ap.add_argument("--vae-temporal-size", type=int, default=64, help="SeedVR2 VAE 时间分块帧数（默认 64）")
     ap.add_argument("--vae-temporal-overlap", type=int, default=8, help="SeedVR2 VAE 时间分块重叠（默认 8）")
@@ -945,7 +978,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Comfycli 跨平台 AI 视频超分引擎（Spandrel 高速 / SeedVR2 精修）")
+    ap = argparse.ArgumentParser(
+        description="Comfycli 跨平台 AI 视频超分引擎（Spandrel 高速 / SeedVR2 精修）"
+    )
     return add_arguments(ap)
 
 
@@ -976,7 +1011,10 @@ def _finalize_upscale_output(
             concat_videos(files, tmp_out, workdir / f"concat_{k}.txt", ffmpeg)
         manifest.data["part"] = str(out)
         manifest.save()
-        print(f"完分片: {out}  ({out.stat().st_size / 2**30:.2f} GB)；全部分片跑完后用 --merge-parts 合并", flush=True)
+        print(
+            f"完分片: {out}  ({out.stat().st_size / 2**30:.2f} GB)；全部分片跑完后用 --merge-parts 合并",
+            flush=True,
+        )
         return
 
     video_only = workdir / f"_video_{shard_n}_{k}.mp4"
@@ -1014,7 +1052,9 @@ def _finalize_upscale_output(
                     p.unlink()
 
 
-def _run_spandrel(args: argparse.Namespace, src: Path, workdir: Path, stem: str, ffmpeg: str, ffprobe: str) -> None:
+def _run_spandrel(
+    args: argparse.Namespace, src: Path, workdir: Path, stem: str, ffmpeg: str, ffprobe: str
+) -> None:
     import torch
 
     device = resolve_device(args.device)
@@ -1085,7 +1125,9 @@ def _run_spandrel(args: argparse.Namespace, src: Path, workdir: Path, stem: str,
         print(f"分片 {k}/{shard_n}：没有分配到段（总段数 {len(segs)} < 分片数），本分片空跑", flush=True)
         return
     if shard_n > 1:
-        print(f"分片 {k}/{shard_n}：{len(selected)} 段（#{selected[0]['i']}…#{selected[-1]['i']}）", flush=True)
+        print(
+            f"分片 {k}/{shard_n}：{len(selected)} 段（#{selected[0]['i']}…#{selected[-1]['i']}）", flush=True
+        )
 
     todo = [s for s in selected if not is_segment_ready(s) and s.get("status") != "skipped_eof"]
     out = Path(args.out).expanduser() if args.out else workdir / f"{stem}_{args.out_w}x{args.out_h}.mp4"
@@ -1159,7 +1201,9 @@ def _run_spandrel(args: argparse.Namespace, src: Path, workdir: Path, stem: str,
     )
 
 
-def _run_seedvr2(args: argparse.Namespace, src: Path, workdir: Path, stem: str, ffmpeg: str, ffprobe: str) -> None:
+def _run_seedvr2(
+    args: argparse.Namespace, src: Path, workdir: Path, stem: str, ffmpeg: str, ffprobe: str
+) -> None:
     comfy_dir = default_comfy_dir(args.comfy_dir)
     if comfy_dir is None or not (comfy_dir / "comfy" / "sd.py").exists():
         sys.exit(
@@ -1169,7 +1213,9 @@ def _run_seedvr2(args: argparse.Namespace, src: Path, workdir: Path, stem: str, 
 
     if not _can_import_seedvr2(comfy_dir):
         if os.environ.get("COMFYCLI_SR_IN_COMFY_PY") == "1":
-            sys.exit(f"当前 Python ({sys.executable}) 无法导入 SeedVR2 依赖（torch / torchvision / av / comfy）。")
+            sys.exit(
+                f"当前 Python ({sys.executable}) 无法导入 SeedVR2 依赖（torch / torchvision / av / comfy）。"
+            )
         comfy_py = resolve_comfy_python(comfy_dir, args.comfy_py)
         _reexec_in_comfy_python(comfy_dir, comfy_py)
         return
@@ -1247,7 +1293,9 @@ def _run_seedvr2(args: argparse.Namespace, src: Path, workdir: Path, stem: str, 
         print(f"分片 {k}/{shard_n}：没有分配到段（总段数 {len(segs)} < 分片数），本分片空跑", flush=True)
         return
     if shard_n > 1:
-        print(f"分片 {k}/{shard_n}：{len(selected)} 段（#{selected[0]['i']}…#{selected[-1]['i']}）", flush=True)
+        print(
+            f"分片 {k}/{shard_n}：{len(selected)} 段（#{selected[0]['i']}…#{selected[-1]['i']}）", flush=True
+        )
 
     todo = [s for s in selected if not is_segment_ready(s) and s.get("status") != "skipped_eof"]
     out = Path(args.out).expanduser() if args.out else workdir / f"{stem}_{args.out_w}x{args.out_h}.mp4"
@@ -1266,7 +1314,10 @@ def _run_seedvr2(args: argparse.Namespace, src: Path, workdir: Path, stem: str, 
         except FileNotFoundError as exc:
             sys.exit(str(exc))
         dev = runtime["model_management"].get_torch_device()
-        print(f"SeedVR2 加载完成 ({time.time() - t_load:.2f}s，设备={dev})；待跑 {len(todo)}/{len(selected)} 段", flush=True)
+        print(
+            f"SeedVR2 加载完成 ({time.time() - t_load:.2f}s，设备={dev})；待跑 {len(todo)}/{len(selected)} 段",
+            flush=True,
+        )
 
         t_all = time.time()
         total_todo_frames = sum(s["n"] for s in todo)
@@ -1343,7 +1394,9 @@ def run_upscale(args: argparse.Namespace) -> None:
             part_manifests.append(mf)
 
         info_full = probe_video_full(ffprobe, src)
-        out_w, out_h = compute_output_dims(info_full["W"], info_full["H"], args.scale, args.width, args.height)
+        out_w, out_h = compute_output_dims(
+            info_full["W"], info_full["H"], args.scale, args.width, args.height
+        )
         out = Path(args.out).expanduser() if args.out else workdir / f"{stem}_{out_w}x{out_h}.mp4"
         video_only = workdir / "_merged_video.mp4"
         print(f"拼接 {len(parts)} 个分片并无损合入音轨 …", flush=True)
@@ -1359,7 +1412,10 @@ def run_upscale(args: argparse.Namespace) -> None:
                 with contextlib.suppress(OSError):
                     video_only.unlink()
         got = count_frames(ffprobe, out)
-        print(f"完成: {out}  ({out.stat().st_size / 2**30:.2f} GB)  帧数 {got} / 源 {info_full['frames']}", flush=True)
+        print(
+            f"完成: {out}  ({out.stat().st_size / 2**30:.2f} GB)  帧数 {got} / 源 {info_full['frames']}",
+            flush=True,
+        )
         if not args.keep_segments:
             for mf in part_manifests:
                 for seg in mf.get("segments", []):

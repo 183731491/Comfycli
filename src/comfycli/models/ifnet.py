@@ -95,7 +95,9 @@ class IFBlock(nn.Module):
     def __init__(self, in_planes: int, c: int = 64, device=None, dtype=None):
         super().__init__()
         self.conv0 = nn.Sequential(
-            nn.Sequential(nn.Conv2d(in_planes, c // 2, 3, 2, 1, device=device, dtype=dtype), nn.LeakyReLU(0.2, True)),
+            nn.Sequential(
+                nn.Conv2d(in_planes, c // 2, 3, 2, 1, device=device, dtype=dtype), nn.LeakyReLU(0.2, True)
+            ),
             nn.Sequential(nn.Conv2d(c // 2, c, 3, 2, 1, device=device, dtype=dtype), nn.LeakyReLU(0.2, True)),
         )
         self.convblock = nn.Sequential(*(ResConv(c, device=device, dtype=dtype) for _ in range(8)))

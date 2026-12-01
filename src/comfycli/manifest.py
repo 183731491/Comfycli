@@ -19,7 +19,9 @@ def parse_shard(spec: str) -> tuple[int, int]:
     return k, n
 
 
-def select_shard_segments(segs: Sequence[dict[str, Any]], shard: str, *, only: int = -1) -> list[dict[str, Any]]:
+def select_shard_segments(
+    segs: Sequence[dict[str, Any]], shard: str, *, only: int = -1
+) -> list[dict[str, Any]]:
     if only >= 0:
         if only >= len(segs):
             raise ValueError(f"段索引越界: --only {only}（总段数 {len(segs)}）")

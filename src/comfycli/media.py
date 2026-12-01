@@ -115,7 +115,22 @@ def run_ffmpeg(cmd: Sequence[str], *, error_msg: str = "ffmpeg 失败") -> None:
         tail = (stderr or "")[-3000:]
         if tail:
             print(tail, flush=True)
-        raise RuntimeError(f"{error_msg} (exit={proc.returncode})")
+        raise RuntimeError(f"{error_msg} (exit={format_exit_code(proc.returncode)})")
+
+
+_UNSIGNED32 = 1 << 32
+
+
+def normalize_exit_code(rc: int | None) -> int | None:
+    """Map Windows' unsigned rendering of negative FFmpeg codes back to signed (e.g. 4294967274 → -22)."""
+    if rc is not None and rc >= _UNSIGNED32 // 2:
+        return rc - _UNSIGNED32
+    return rc
+
+
+def format_exit_code(rc: int | None) -> str:
+    """Render a process exit code for diagnostics, normalizing Windows unsigned values."""
+    return "?" if rc is None else str(normalize_exit_code(rc))
 
 
 class PipeStderrCollector:
@@ -145,6 +160,50 @@ class PipeStderrCollector:
         return bytes(self._buf).decode("utf-8", errors="replace").strip()
 
 
+# stderr 里出现这些字样时，几乎可以确定是显存/会话数不足，给出降 batch 的建议。
+_NVENC_RESOURCE_MARKERS = (
+    "out of memory",
+    "outofmemory",
+    "openencodesessionex",
+    "initializeencoder failed",
+    "no capable devices",
+    "no nvenc capable devices",
+    "cannot load nvcuda",
+    "cuda_error_out_of_memory",
+    "insufficient resources",
+    "no device available",
+    "session limit",
+)
+
+# 这些是参数/环境错误，跟显存无关，不要套 NVENC 降 batch 的提示。
+_NVENC_CONFIG_MARKERS = (
+    "error setting option",
+    "unable to parse option",
+    "unrecognized option",
+    "undefined constant",
+    "error applying encoder options",
+    "unknown encoder",
+    "invalid preset",
+    "no such file or directory",
+    "no space left",
+    "permission denied",
+    "nothing was written",
+)
+
+
+def should_suggest_nvenc_limits(encoder: str, stderr_tail: str) -> bool:
+    """Decide whether to append the "lower the batch size" hint for an NVENC failure."""
+    if not encoder.endswith("_nvenc"):
+        return False
+    low = " ".join(stderr_tail.lower().split())
+    if any(m in low for m in _NVENC_RESOURCE_MARKERS):
+        return True
+    if any(m in low for m in _NVENC_CONFIG_MARKERS):
+        return False
+    # 编码器没留下任何日志就退出（历史上的 batch 8 并发崩溃），也按显存问题提示。
+    return not low
+
+
 def format_ffmpeg_pipe_error(
     dst: Path,
     encoder: str,
@@ -154,13 +213,13 @@ def format_ffmpeg_pipe_error(
     exc: BaseException | None = None,
 ) -> str:
     """Build an actionable diagnostic message when a piped FFmpeg segment encoder fails."""
-    lines = [f"ffmpeg 编码段失败（encoder={encoder}, exit={rc}）：{dst}"]
+    lines = [f"ffmpeg 编码段失败（encoder={encoder}, exit={format_exit_code(rc)}）：{dst}"]
     if exc is not None:
         lines.append(f"管道写入中断：{type(exc).__name__}: {exc}")
     tail = stderr_tail[-3000:].strip()
     if tail:
         lines.append(tail)
-    if encoder.endswith("_nvenc"):
+    if should_suggest_nvenc_limits(encoder, tail):
         lines.append(
             "提示：NVENC 编码器异常退出（常见原因为显存不足或并发 NVENC 会话超限），"
             "可尝试降低 --vfi-batch/--batch、减少 --workers，或改用 libx264/libx265。"

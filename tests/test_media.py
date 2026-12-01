@@ -14,8 +14,10 @@ from comfycli.media import (
     count_frames,
     fmt_eta,
     format_concat_entry,
+    format_exit_code,
     format_ffmpeg_pipe_error,
     format_rate,
+    normalize_exit_code,
     normalize_fps_fraction,
     parse_rate_str,
     probe_video_full,
@@ -129,7 +131,9 @@ def test_probe_video_full_fallbacks_and_errors(monkeypatch, tmp_path: Path):
     assert info == {"W": 1280, "H": 720, "fps": 30.0, "frames": 60, "duration": 2.0, "has_audio": True}
 
     def fake_audio_only(*_args, **_kwargs):
-        return subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [{"codec_type": "audio"}], "format": {}}), stderr="")
+        return subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps({"streams": [{"codec_type": "audio"}], "format": {}}), stderr=""
+        )
 
     monkeypatch.setattr(subprocess, "run", fake_audio_only)
     with pytest.raises(RuntimeError, match="未找到视频流"):
@@ -168,3 +172,35 @@ def test_pipe_stderr_collector_and_format_ffmpeg_pipe_error(tmp_path: Path):
     assert "libx264" in msg_x264
     assert "bad option" in msg_x264
     assert "NVENC 编码器异常退出" not in msg_x264
+
+
+def test_exit_code_is_normalized_from_windows_unsigned(tmp_path: Path):
+    assert normalize_exit_code(4294967274) == -22
+    assert normalize_exit_code(1) == 1
+    assert normalize_exit_code(0) == 0
+    assert normalize_exit_code(None) is None
+    assert format_exit_code(4294967274) == "-22"
+    assert format_exit_code(None) == "?"
+
+    msg = format_ffmpeg_pipe_error(tmp_path / "seg.mp4", "hevc_nvenc", 4294967274, "")
+    assert "exit=-22" in msg
+    assert "4294967274" not in msg
+
+
+def test_nvenc_hint_skipped_for_argument_errors(tmp_path: Path):
+    # 参数解析错误（如 --preset bogus）跟显存无关，不应该建议降 batch。
+    msg = format_ffmpeg_pipe_error(
+        tmp_path / "seg.mp4",
+        "hevc_nvenc",
+        4294967274,
+        '[hevc_nvenc] Unable to parse option value "bogus"\n'
+        "[hevc_nvenc] Error setting option preset to value bogus.\n"
+        "Error opening output files: Invalid argument",
+        exc=OSError(22, "Invalid argument"),
+    )
+    assert "NVENC 编码器异常退出" not in msg
+    assert "exit=-22" in msg
+
+    # 编码器没输出任何 stderr 就退出（历史 batch 8 崩溃）仍然给出降 batch 提示。
+    msg_empty = format_ffmpeg_pipe_error(tmp_path / "seg.mp4", "hevc_nvenc", 1, "")
+    assert "NVENC 编码器异常退出" in msg_empty
