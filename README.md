@@ -98,7 +98,22 @@ uv run comfycli run --input "D:\Videos\ep1.mp4" --out "D:\Videos\ep1_2k_60fps.mp
 │   ├── vfi.py               # RIFE 任意帧率补帧流水线（MPS / CUDA / CPU）
 │   ├── upscale.py           # SeedVR2 AI 视频超分引擎（无头 ComfyUI 核心）
 │   └── pipeline.py          # 单文件与整目录批量调度器
+├── tools/batch/             # 批量补帧运维脚本（自动选参 / 看门狗 / 校验 / 重编码）
+│   ├── run_batch.sh         # 入口：按源目录自动推导 CRF、batch、workers 并后台启动
+│   ├── auto_profile.py      # 源片探测 → 推荐参数（码率模型实测标定）
+│   ├── run_vfi_batch.sh     # 批处理主程序（eps/dir/one/status，等温 + 看门狗 + 续跑）
+│   ├── verify_60fps.py      # 成品校验（帧率/帧数/时长/音轨/PTS）
+│   ├── reencode_cq.sh       # 按新 cq 重编码（纯转码，带清单式断点）
+│   ├── reencode_pool.sh     # 并行重编码（每卡 3 路 NVENC）
+│   └── stop_after.sh        # 停在指定集边界
 └── tests/                   # 单元测试与端到端合成视频测试
+```
+
+批量补帧的完整用法（含新机器复现清单、参数自动推导原理、已知坑）见
+[docs/vfi-batch.md](docs/vfi-batch.md)。一条命令即可：
+
+```bash
+tools/batch/run_batch.sh "F:/data/诛仙/S1"
 ```
 
 ## 开发与测试
