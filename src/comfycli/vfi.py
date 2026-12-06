@@ -137,15 +137,20 @@ def resolve_dtype(requested: str, device: str):
     return torch.float16 if device.startswith(("mps", "cuda")) else torch.float32
 
 
+# 自动 batch 的分档阈值（像素数）。实测 3840x2160（8.3Mpx）在 batch 4 下显存打满
+# 23.8/24 GB，导致 NVENC 段编码报 [Errno 22]；batch 2 显存约 11 GB 且速度不变。
+# 3840x1608（6.2Mpx）同样建议 2。1080p（2.1Mpx）在 8 下约 13 GB，安全。
+_AUTO_BATCH_TIERS = ((8_000_000, 2), (5_000_000, 4))
+
+
 def resolve_vfi_batch(requested: int, width: int, height: int) -> int:
     """Resolve effective RIFE frame-pair batch size (0=auto adapts down for 4K+ to preserve VRAM/NVENC headroom)."""
     if requested > 0:
         return requested
     pixels = max(0, width) * max(0, height)
-    if pixels >= 12_000_000:
-        return 2
-    if pixels >= 5_000_000:
-        return 4
+    for threshold, batch in _AUTO_BATCH_TIERS:
+        if pixels >= threshold:
+            return batch
     return 8
 
 

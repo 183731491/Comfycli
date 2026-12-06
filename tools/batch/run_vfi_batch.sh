@@ -13,7 +13,7 @@
 # 可调环境变量：
 #   PARTS="S1-S2 S3"   只跑指定目录
 #   SRCROOT=/ OUTROOT=/ WORKROOT=  可覆盖源目录、成品目录、段目录（换别的片子时用）
-#   WATCHDOG_MIN=15    连续 N 分钟无任何写入 → 判定卡死
+#   WATCHDOG_MIN=15    连续 N 分钟「段数不增 + part 文件不增长 + 输出目录无写入」→ 判定卡死
 #   POLL=30            巡检间隔秒
 #   MAX_RETRY=2        失败/卡死后额外重试次数
 #   GPU_TEMP_MAX=50    eps 模式：等 GPU 降到该温度（°C）再开下一集；0 = 退回固定 COOLDOWN 秒
@@ -75,6 +75,10 @@ seg_count() {  # $1=监控目录；统计已完成段文件数量（vfi: out_*.m
   find "$1" -type f \( -name "out_*.mp4" -o -name "sr_*.mp4" -o -name "sp_*.mp4" \) 2>/dev/null | wc -l
 }
 
+work_progress() {  # $1=工作目录；输出「part 文件总字节数」，用于识别合并/封装阶段仍在写入
+  find "$1" -type f -name "part*.mp4" -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print s+0}'
+}
+
 outdir_fresh() {  # 输出目录在 WATCHDOG_MIN 内有写入（合并/封装阶段靠这个判断活着）
   [ -n "$(find "$1" -maxdepth 1 -mmin -"$WATCHDOG_MIN" 2>/dev/null | head -1)" ]
 }
@@ -88,8 +92,9 @@ run_guarded() {  # $1=标签 $2=stdout 文件 $3=监控目录 $4=输出目录 $5
     : > "$out"
     ( "$@" >>"$out" 2>&1; echo "__DONE__ rc=$?" >>"$out" ) &
     local launcher=$!
-    local last_n last_change
+    local last_n last_change last_bytes
     last_n="$(seg_count "$wdir")"
+    last_bytes="$(work_progress "$wdir")"
     last_change=$(date +%s)
     while ! grep -q "^__DONE__" "$out" 2>/dev/null; do
       sleep "$POLL"
@@ -104,6 +109,14 @@ run_guarded() {  # $1=标签 $2=stdout 文件 $3=监控目录 $4=输出目录 $5
       fi
       # 段数没变：合并/封装阶段会有输出文件写入，也算活着
       if outdir_fresh "$odir"; then
+        last_change=$now
+        continue
+      fi
+      # 段数不变但 part.mp4 还在长大（单段耗时长 / 合并分片）也算活着
+      local bytes
+      bytes="$(work_progress "$wdir")"
+      if [ "$bytes" != "$last_bytes" ]; then
+        last_bytes="$bytes"
         last_change=$now
         continue
       fi

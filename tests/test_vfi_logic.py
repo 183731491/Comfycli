@@ -123,9 +123,15 @@ def test_mark_eof_remaining_marks_following_pending_segments():
 def test_resolve_vfi_batch_auto_and_explicit():
     assert resolve_vfi_batch(0, 1920, 1080) == 8
     assert resolve_vfi_batch(0, 2560, 1440) == 8
+    # 3840x1608 = 6.2Mpx：batch 4 单卡约 18 GB，仍在 24 GB 内，保留 4
+    assert resolve_vfi_batch(0, 3840, 1608) == 4
     assert resolve_vfi_batch(0, 3840, 1640) == 4
-    assert resolve_vfi_batch(0, 3840, 2160) == 4
+    # 3840x2160 = 8.3Mpx：batch 4 曾打满 23.8/24 GB 导致 NVENC 段编码失败（[Errno 22]）
+    assert resolve_vfi_batch(0, 3840, 2160) == 2
     assert resolve_vfi_batch(0, 5120, 2880) == 2
+    # 3.7Mpx（2560x1440 之上的常见档）仍可 4
+    assert resolve_vfi_batch(0, 2560, 1600) == 8
+    assert resolve_vfi_batch(0, 3000, 2000) == 4
     assert resolve_vfi_batch(6, 3840, 2160) == 6
     assert resolve_vfi_batch(2, 1920, 1080) == 2
 

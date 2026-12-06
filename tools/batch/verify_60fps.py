@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 
 GAP_MS_LIMIT = 25  # mkv 时间戳是毫秒精度，1/60=16.7ms 会抖成 16/17ms；>=25ms 才算真丢帧
+# 时长容差：容器（mp4→mkv）与音轨长度差异通常在 1s 内，取绝对/相对两者较大值
+DUR_TOL_ABS = 1.5
+DUR_TOL_REL = 0.002
 
 
 def probe(path: Path) -> dict:
@@ -83,9 +86,14 @@ def main() -> int:
 
     check(abs(o["fps"] - 60) < 0.01, f"帧率 = 60fps（实际 {o['fps']:.3f}）")
     check(o["res"] == s["res"], f"分辨率与源一致（{o['res']}）")
-    check(abs(o["dur"] - s["dur"]) <= 0.5, f"时长差 ≤0.5s（{o['dur'] - s['dur']:+.2f}s）")
-    expect = round(s["dur"] * 60)
-    check(abs(o["frames"] - expect) <= 20, f"帧数≈时长×60（期望 {expect}，实际 {o['frames']}）")
+    tol = max(DUR_TOL_ABS, s["dur"] * DUR_TOL_REL)
+    check(abs(o["dur"] - s["dur"]) <= tol, f"时长差 ≤{tol:.2f}s（{o['dur'] - s['dur']:+.2f}s）")
+    # 输出内部一致性：帧数必须与自身时长吻合（±2 帧容差，mkv 毫秒取整会造成 1 帧误差）
+    check(abs(o["frames"] - o["dur"] * 60) <= 2,
+          f"帧数与输出时长自洽（{o['frames']} 帧 / {o['dur'] * 60:.1f} 期望）")
+    # 覆盖面：输出时长换算回去应≈源时长（RIFE 在切镜处会跳帧，允许千分级偏差）
+    check(abs(o["frames"] / 60 - s["dur"]) <= tol,
+          f"帧数覆盖源时长（{o['frames'] / 60:.2f}s vs 源 {s['dur']:.2f}s，差 {o['frames'] / 60 - s['dur']:+.2f}s）")
     check(o["audio"] == s["audio"], f"音轨与源一致（{o['audio']}）")
     check(nbig == 0, f"PTS 无 >= {GAP_MS_LIMIT}ms 的空隙（最大间隔 {maxgap}ms，时间戳数 {ngap}）")
     print("  结论:", "PASS" if ok else "FAIL")
